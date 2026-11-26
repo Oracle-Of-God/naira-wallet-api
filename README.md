@@ -1,132 +1,120 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Naira Wallet API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+[![CI](https://github.com/Oracle-Of-God/naira-wallet-api/actions/workflows/ci.yml/badge.svg)](https://github.com/Oracle-Of-God/naira-wallet-api/actions/workflows/ci.yml)
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+A wallet backend built with NestJS, PostgreSQL and Redis. Users hold Naira balances, send money to each other, and fund their wallets through Paystack.
 
-## Description
+**Live API docs:** https://naira-wallet-api-production.up.railway.app/docs
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Features
 
-## Project setup
+- JWT authentication (register, login)
+- Wallet per user, balances stored as integer kobo
+- Wallet-to-wallet transfers that are atomic and idempotent
+- Wallet funding through Paystack, credited only from a signed webhook
+- Background notifications with BullMQ and Redis
+- OpenAPI documentation with Swagger
+- Unit and end-to-end tests, run in GitHub Actions
+- Dockerfile, deployed on Railway
 
-```bash
-$ npm install
+## Stack
+
+NestJS, TypeScript, Prisma, PostgreSQL 16, Redis 7, BullMQ, Docker, Jest, Supertest, GitHub Actions
+
+## Design decisions
+
+**Money is stored in kobo as BigInt.** No floating point anywhere. Amounts are returned as strings in JSON so large values are never rounded.
+
+**Transfers cannot overspend.** The debit is a single conditional update (`balance >= amount`) inside a database transaction. Ten parallel transfers against a balance that covers only three result in exactly three successes. This is covered by an e2e test.
+
+**Transfers are idempotent.** Every transfer carries a client-supplied `reference`, which is unique in the database. Sending the same request twice returns the original result and moves money once. Reusing a reference with different details is rejected.
+
+**Funding is credited from the webhook, never from the client.** `POST /payments/fund` creates a pending transaction and returns a Paystack checkout URL. The wallet is credited only when Paystack calls `/webhooks/paystack`. The webhook:
+
+- verifies the HMAC-SHA512 signature over the raw request body (timing-safe comparison)
+- checks the paid amount against the pending transaction
+- claims the transaction with a conditional `PENDING -> SUCCESS` update, so duplicate or parallel deliveries credit once
+
+**Side effects run after commit.** The notification job is queued only after the database transaction commits, with retries and exponential backoff. A failed job can never roll back or double-apply a credit.
+
+## API overview
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| POST | `/auth/register` | No | Create a user and wallet, returns a token |
+| POST | `/auth/login` | No | Returns a token |
+| GET | `/wallet` | Yes | Current wallet and balance |
+| POST | `/wallet/transfer` | Yes | Send money to another user by email |
+| POST | `/payments/fund` | Yes | Start a Paystack funding session |
+| POST | `/webhooks/paystack` | Signature | Paystack event receiver |
+| GET | `/health` | No | Service and database status |
+
+Full request and response schemas are in the Swagger docs at `/docs`.
+
+### Example: transfer
+
+```json
+POST /wallet/transfer
+{
+  "toEmail": "friend@example.com",
+  "amount": 50000,
+  "reference": "txn-2026-0001"
+}
 ```
 
-## Compile and run the project
+`amount` is in kobo (50000 = ₦500).
+
+## Running locally
+
+Requirements: Node 24, Docker.
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+git clone https://github.com/Oracle-Of-God/naira-wallet-api.git
+cd naira-wallet-api
+npm install
+cp .env.example .env        # fill in the values
+docker compose up -d        # PostgreSQL and Redis
+npx prisma migrate dev
+npm run start:dev
 ```
 
-## Run tests
+The API runs on `http://localhost:3000` and the docs on `/docs`.
+
+### Environment variables
+
+| Name | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `JWT_SECRET` | Secret used to sign tokens |
+| `PAYSTACK_SECRET_KEY` | Paystack secret key (use a test key) |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | Redis connection |
+| `PORT` | HTTP port, defaults to 3000 |
+
+### Testing the webhook locally
+
+Paystack can't reach localhost, so a script signs and sends a fake `charge.success` event:
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+node --env-file=.env scripts/simulate-paystack-webhook.js <reference> <amountKobo>
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+## Tests
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+npm test            # unit tests
+npm run test:e2e    # e2e tests, needs PostgreSQL and Redis running
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+The e2e suite runs against a separate `naira_wallet_test` database and refuses to run against any other. It covers auth, transfers, idempotency, concurrent overspend attempts, and webhook handling (bad signature, duplicate delivery, parallel delivery, amount mismatch).
 
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-To add it to this project, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+## Docker
 
 ```bash
-$ npx @nestjs/observe link
+docker build -t naira-wallet-api .
 ```
 
-It installs `@nestjs/observe`, wires it into `AppModule` and `main.ts`, and writes the app key and secret into `.env`, which every `nest start` script (`start`, `start:dev`, `start:debug`) then loads. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand:
-
-```bash
-$ npm install @nestjs/observe
-```
-
-Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it takes a single import and an app key.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+The container applies pending migrations on start, then runs the compiled app.
 
 ## License
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+MIT
