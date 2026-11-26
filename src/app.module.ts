@@ -18,6 +18,7 @@ import { WalletModule } from './wallet/wallet.module';
         connection: {
           host: config.get<string>('REDIS_HOST', 'localhost'),
           port: Number(config.get('REDIS_PORT', 6379)),
+          password: config.get<string>('REDIS_PASSWORD'),
         },
       }),
     }),
