@@ -1,5 +1,7 @@
+import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { TransactionStatus, TransactionType } from '@prisma/client';
+import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { FundDto } from './dto/fund.dto';
@@ -17,6 +19,7 @@ export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly paystack: PaystackService,
+    @InjectQueue('notifications') private readonly queue: Queue,
   ) {}
 
   async initFunding(userId: string, dto: FundDto) {
@@ -58,17 +61,30 @@ export class PaymentsService {
     }
 
     const walletId = tx.toWalletId;
-    await this.prisma.$transaction(async (db) => {
+    const credited = await this.prisma.$transaction(async (db) => {
       const claimed = await db.transaction.updateMany({
         where: { id: tx.id, status: TransactionStatus.PENDING },
         data: { status: TransactionStatus.SUCCESS },
       });
-      if (claimed.count === 0) return;
+      if (claimed.count === 0) return false;
 
       await db.wallet.update({
         where: { id: walletId },
         data: { balance: { increment: tx.amount } },
       });
+      return true;
     });
+
+    if (credited) {
+      await this.queue.add(
+        'wallet-credited',
+        { reference: tx.reference, walletId, amount: tx.amount.toString() },
+        {
+          jobId: tx.reference,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 2000 },
+        },
+      );
+    }
   }
 }
