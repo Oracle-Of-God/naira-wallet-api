@@ -1,0 +1,57 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TransactionType {
+  FUNDING
+  TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  fullName     String
+  passwordHash String
+  createdAt    DateTime @default(now())
+  wallet       Wallet?
+}
+
+model Wallet {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id])
+  balance   BigInt   @default(0)
+  currency  String   @default("NGN")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sent      Transaction[] @relation("FromWallet")
+  received  Transaction[] @relation("ToWallet")
+}
+
+model Transaction {
+  id           String            @id @default(uuid())
+  reference    String            @unique
+  type         TransactionType
+  status       TransactionStatus @default(PENDING)
+  amount       BigInt
+  fromWalletId String?
+  toWalletId   String?
+  fromWallet   Wallet?           @relation("FromWallet", fields: [fromWalletId], references: [id])
+  toWallet     Wallet?           @relation("ToWallet", fields: [toWalletId], references: [id])
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([fromWalletId])
+  @@index([toWalletId])
+}
